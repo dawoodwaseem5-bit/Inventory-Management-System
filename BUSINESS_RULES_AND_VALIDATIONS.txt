@@ -1,0 +1,242 @@
+================================================================================
+  SALES QUOTATION MANAGEMENT
+  BUSINESS RULES AND VALIDATIONS (Frontend + Backend)
+  For Viva / Course Instructor
+================================================================================
+
+--------------------------------------------------------------------------------
+1. HIGH-LEVEL BUSINESS RULES (Role & Workflow)
+--------------------------------------------------------------------------------
+
+ROLES (only 3):
+  - Manager   : Approve / Reject / Delete quotations; manage products & users;
+                view dashboard, customers, products, quotations
+  - SalesRep  : Create full quotations; Finalize customer Draft quotes (tax+discount);
+                view/search customers, products, quotations, dashboard
+  - Customer  : Register/login; request quotations (products+qty only); view own
+                quotations; view products (read-only); edit own profile
+
+QUOTATION LIFECYCLE:
+  1) Customer Request  -> Status = Draft   (products + quantity only; tax/discount = 0)
+  2) SalesRep Finalize -> Status = Pending (adds tax % + discount %; recalculates totals)
+  3) Manager Action    -> Approved / Rejected / soft-deleted
+
+ALTERNATE PATH:
+  SalesRep can also Create Quotation directly as Pending (with customer, tax, discounts)
+
+DATA RULES:
+  - Soft delete only (IsDeleted = true), never hard delete from DB
+  - Passwords stored as BCrypt hash only (never plain text)
+  - Timestamps use UTC
+  - Quotation numbers auto-generated: QT-{yyyyMMdd}-{4-char-guid}
+  - Authorization enforced on API ([Authorize(Roles=...)]), not UI alone
+  - Customer data scoped by email match (Customer.Email == JWT email)
+  - Role for UI comes from JWT claim (not a separate editable localStorage role)
+
+--------------------------------------------------------------------------------
+2. ROLE-BASED ACCESS CONTROL (BACKEND API)
+--------------------------------------------------------------------------------
+
+Auth (anonymous):
+  POST /api/auth/login
+  POST /api/auth/register
+
+Customers:
+  GET/PUT /api/customers/me     -> Customer only (own profile)
+  GET/POST/PUT/DELETE /api/customers -> Manager, SalesRep
+
+Products:
+  GET /api/products             -> Manager, SalesRep, Customer (read)
+  POST/PUT/DELETE /api/products -> Manager only
+
+Quotations:
+  GET /api/quotations           -> Any authenticated (Customer sees only own)
+  POST /api/quotations          -> SalesRep, Customer
+  PUT /api/quotations/{id}/finalize -> SalesRep only
+  PUT /api/quotations/{id}/status   -> Manager only
+  DELETE /api/quotations/{id}       -> Manager only
+
+Dashboard:
+  GET /api/dashboard/summary    -> Manager, SalesRep only
+
+Users:
+  POST /api/users               -> Manager only (create Manager/SalesRep/Customer)
+
+--------------------------------------------------------------------------------
+3. BACKEND VALIDATIONS BY FEATURE
+--------------------------------------------------------------------------------
+
+A) LOGIN (AuthService)
+  - Email + password required (DTO: [Required], [EmailAddress] on email)
+  - Invalid credentials -> "Invalid email or password."
+  - User.IsDeleted OR !User.IsActive -> "This account has been deactivated."
+  - Role == Customer AND no active Customer row (soft-deleted/missing)
+      -> "This account has been deactivated."
+  - On success: JWT with NameIdentifier, Email, Role claims
+
+B) REGISTER (AuthService + RegisterRequestDto)
+  - Required: Username, Email, Password, Company, Address
+  - Email format: [EmailAddress]
+  - MaxLength: Username 100, Email 200, Company 200, Address 500
+  - Email must be unique
+  - Username must be unique
+  - Creates User (Role=Customer) + Customer row (Name=Username, same Email,
+    Company, Address)
+  - Password hashed with BCrypt
+
+C) MANAGER CREATE USER (UserService)
+  - Email unique, Username unique
+  - Role must be exactly: Manager | SalesRep | Customer
+
+D) CUSTOMER PROFILE (CustomerService)
+  - GET/UPDATE /me: customer found by JWT email; else not found
+  - Update allows Name, Address, Company only (email not changed by customer DTO)
+  - Delete customer (Manager/SalesRep): soft-delete Customer AND linked User
+    (User.IsDeleted=true, User.IsActive=false) so they cannot login
+
+E) PRODUCTS (ProductService / DTOs)
+  - Create/Update: Name required, UnitPrice required (DTO attributes)
+  - Delete: soft delete (IsDeleted=true)
+  - Search (repo): Name contains search string
+  - Only Manager can mutate; list readable by Customer too
+
+F) QUOTATIONS - CREATE (QuotationService)
+  If role == Customer:
+    - Resolve CustomerId from JWT email (ignore body customerId)
+    - TaxRate forced to 0
+    - Line DiscountPercent forced to 0
+    - Status = Draft
+    - Fail if customer profile not found
+  If role == SalesRep:
+    - CustomerId must exist
+    - TaxRate cannot be negative
+    - Status = Pending
+    - DiscountPercent per line must be 0..100
+  Both:
+    - At least one line item required
+    - Quantity >= 1 per item
+    - At least one valid product (unknown product IDs skipped; if none valid -> error)
+    - Totals: SubTotal, DiscountAmount, TaxAmount, TotalAmount calculated
+
+G) QUOTATIONS - FINALIZE (SalesRep only)
+  - Quotation must exist and Status must be Draft
+    (else "Only draft quotations can be finalized.")
+  - TaxRate >= 0
+  - DiscountPercent between 0 and 100
+  - Applies discount to all lines, recalculates totals
+  - Sets Status = Pending
+
+H) QUOTATIONS - STATUS / DELETE (Manager)
+  - Update status: quotation must exist; sets Approved/Rejected etc.
+  - Delete: soft delete (IsDeleted=true)
+
+I) QUOTATIONS - LIST / SEARCH
+  - Soft-deleted quotations excluded
+  - Customer role: only quotations where Customer.Email == JWT email
+  - Search: QuotationNumber OR Customer.Name contains search text
+
+J) DASHBOARD
+  - Revenue = sum of TotalAmount where Status == Approved (and not deleted)
+  - QuotationsByStatus counts include Pending/Approved/Rejected/Draft
+  - Manager/SalesRep only
+
+K) SOFT DELETE / ACTIVE FLAGS (global pattern)
+  - Lists filter !IsDeleted
+  - BaseEntity: IsActive, IsDeleted, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy
+
+--------------------------------------------------------------------------------
+4. FRONTEND VALIDATIONS AND BUSINESS RULES
+--------------------------------------------------------------------------------
+
+A) REGISTER (Register.jsx) - regex / required
+  - Username: /^[a-zA-Z0-9_]{3,15}$/  (3-15 chars, letters/numbers/underscore)
+  - Email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+  - Password: /^(?=.*[A-Za-z])(?=.*\d).{8,}$/  (min 8, letter + number)
+  - Company: required (non-empty trim)
+  - Address: required (non-empty trim)
+  - HTML required on all fields
+
+B) LOGIN (Login.jsx)
+  - Email + password required (HTML)
+  - After success: navigate Customer -> /quotations; others -> /
+  - Role taken from JWT via AuthContext (not separate userRole spoof key)
+
+C) AUTH UI RULES (App.js + AuthContext)
+  - ProtectedRoute: no token -> /login
+  - Role not allowed for route -> redirect Customer to /quotations else /
+  - Nav visibility by role (Dashboard/Customers/Users/Create Quotation/Request
+    Quotation/Profile etc.)
+  - 401 from API -> clear token, go to /login (api.js)
+
+D) REQUEST QUOTATION - Customer (RequestQuotation.jsx)
+  - Product + quantity only
+  - Quantity min=1, required
+  - At least one valid product item before submit
+  - No tax/discount fields on UI
+
+E) CREATE QUOTATION - SalesRep (CreateQuotation.jsx)
+  - Customer required
+  - Tax rate required
+  - Product + qty required; qty min=1
+  - Discount % min=0 max=100
+  - At least one valid line item
+
+F) FINALIZE - SalesRep (Quotations.jsx in-app form)
+  - Only shown for Status === Draft
+  - Tax >= 0, Discount 0..100 (HTML min/max)
+  - Submits to finalize API then status becomes Pending
+
+G) MANAGER ACTIONS (Quotations.jsx)
+  - Approve/Reject only if Status === Pending
+  - Delete with confirm dialog (any listed quote)
+
+H) PRODUCTS UI
+  - Add/Edit/Delete UI only for Manager
+  - SalesRep/Customer: read-only list (+ search)
+  - Delete confirm dialog
+  - Name, unit price, stock required on form
+
+I) CUSTOMERS UI (Manager/SalesRep)
+  - Edit: name/email required
+  - Delete confirm
+  - Search by name/email/company (API search param)
+  - Delete customer also deactivates login (backend)
+
+J) PROFILE - Customer
+  - Email shown disabled (read-only)
+  - Name required; company/address editable
+
+K) USERS - Manager
+  - Username, email, password, role required
+  - Role select limited to SalesRep / Manager in UI
+
+--------------------------------------------------------------------------------
+5. SHORT VIVA ANSWER (30-60 seconds)
+--------------------------------------------------------------------------------
+
+"Our business rules are role-based and enforced on both UI and API.
+
+Customers can only request quotations with products and quantity; those save as
+Draft. Sales reps finalize Drafts by adding tax and discount, which moves them
+to Pending. Managers approve, reject, or soft-delete Pending quotations.
+
+Validations include registration regex for username/email/password, required
+company and address, discount 0-100%, non-negative tax, quantity at least 1,
+and unique email/username. Passwords are BCrypt-hashed. Deleted customers are
+soft-deleted and cannot log in. The API uses JWT role claims with
+[Authorize(Roles=...)] so the frontend alone cannot bypass permissions."
+
+--------------------------------------------------------------------------------
+6. NOTES / DOC vs IMPLEMENTATION
+--------------------------------------------------------------------------------
+
+From PROJECT_NOTES (planned rules):
+  - "Quotations above a threshold require Manager approval"
+    -> In current code, Manager approval is status-based (Pending), not a
+       numeric amount threshold check in service logic yet.
+  - Soft delete, hashed passwords, UTC, JWT auth, auto quote numbers
+    -> Implemented.
+
+================================================================================
+END OF DOCUMENT
+================================================================================
