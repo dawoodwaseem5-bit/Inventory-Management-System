@@ -1,0 +1,72 @@
+================================================================================
+  CHANGE SUMMARY — Create Quotation: single quotation-level discount
+  Date: 2026-08-11
+================================================================================
+
+GOAL
+----
+Make SalesRep "Create Quotation" work like "Finalize Quotation":
+enter Tax + Discount once for the whole quotation (not per product line).
+AI Discount Advisory still runs on that single discount %.
+
+FILES CHANGED (also copied to project root)
+-------------------------------------------
+1) CreateQuotation.jsx   (frontend)
+2) QuotationDTOs.cs      (backend DTO)
+3) QuotationService.cs   (backend service)
+
+Where edited in the office extract:
+  _office_extract/frontend/pages/CreateQuotation.jsx
+  _office_extract/backend/DTOs/QuotationDTOs.cs
+  _office_extract/backend/Services/QuotationService.cs
+
+Copied to project root for easy transfer:
+  ./CreateQuotation.jsx
+  ./QuotationDTOs.cs
+  ./QuotationService.cs
+
+
+FRONTEND (CreateQuotation.jsx)
+------------------------------
+- Removed per-line "Disc %" input from each product row.
+- Line items now only collect: Product + Quantity.
+- Added one quotation-level Discount % field next to Tax Rate
+  (same idea as Finalize form).
+- POST body now sends:
+    { customerId, taxRate, discountPercent, items: [{ productId, quantity }] }
+- Changing discount clears any existing AI advisory box (same as tax/customer).
+- AI advisory flow unchanged: first submit without override -> 409 + advisory;
+  "Proceed Anyway" resubmits with confirmOverride=true.
+
+
+BACKEND (QuotationDTOs.cs)
+--------------------------
+- Added DiscountPercent to QuotationCreateDto (quotation-level).
+- QuotationItemDto still has DiscountPercent for compatibility, but Create
+  no longer relies on per-item discounts from the SalesRep UI.
+
+
+BACKEND (QuotationService.cs — CreateQuotationAsync)
+---------------------------------------------------
+- For SalesRep: validate dto.DiscountPercent is between 0 and 100.
+- AI advisory evaluates dto.DiscountPercent (not Max of line discounts).
+- Applies that same discountPercent to EVERY line item when calculating
+  DiscountAmount / LineTotal / quotation totals.
+- Customer create path unchanged: discount forced to 0, status Draft,
+  no AI advisory.
+- DiscountAudit.ProposedDiscount now stores the quotation-level discount.
+
+
+BEHAVIOR AFTER CHANGE
+---------------------
+Create Quotation (SalesRep):
+  Customer + Tax% + Discount% (once) + products/qty
+  -> AI advisory on Discount%
+  -> on confirm, all lines get that discount
+
+Finalize Quotation (SalesRep) — unchanged:
+  Tax% + Discount% (once) on a Draft
+  -> AI advisory on Discount%
+  -> apply to all lines -> Pending
+
+================================================================================
