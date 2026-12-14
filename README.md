@@ -90,15 +90,18 @@ Update `backend/appsettings.json` with your database and JWT settings:
 }
 ```
 
-Apply the database migrations and start the API:
+Create the initial migration (none are committed in this repository), apply it, and start the API:
 
 ```bash
 cd backend
+dotnet ef migrations add InitialCreate   # first time only
 dotnet ef database update
 dotnet run
 ```
 
 Swagger UI is available at the URL shown in `backend/Properties/launchSettings.json` (typically `https://localhost:7xxx/swagger`).
+
+> On first run the API seeds a Manager and a SalesRep account for testing (see `Program.cs`). Change those passwords before deploying.
 
 ### 2. Frontend
 
